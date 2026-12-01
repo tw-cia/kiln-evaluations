@@ -18,7 +18,7 @@ on:
         type: string
         required: true
       live:
-        description: Also apply the output to the shared EKS cluster and verify the AWS resources (storage-bucket only)
+        description: Also apply the output to the shared EKS cluster and verify the AWS resources (storage-bucket and static-website)
         type: boolean
         default: false
 
@@ -210,9 +210,9 @@ jobs:
   apply:
     name: apply (${{ inputs.case }}, ${{ inputs.model }})
     needs: test
-    # agent-written manifests go to the shared cluster: opted in, storage-bucket only, main only,
+    # agent-written manifests go to the shared cluster: opted in, live-capable cases only, main only,
     # and only after a reviewer approves the `aws` environment
-    if: inputs.live && inputs.case == 'storage-bucket' && github.ref == 'refs/heads/main'
+    if: inputs.live && contains(fromJSON('["storage-bucket","static-website"]'), inputs.case) && github.ref == 'refs/heads/main'
     environment: aws
     runs-on: ubuntu-latest
     # no concurrency group: a group keeps only one waiting job and cancels the rest, which would drop applies as soon
@@ -222,6 +222,13 @@ jobs:
     env:
       AWS_REGION: ap-southeast-1
       EKS_CLUSTER: cia-test
+      # the directory kiln generates the XRD and Composition into: the kind, lowercased
+      KIND_DIR: ${{ inputs.case == 'static-website' && 'staticwebsite' || 'storagebucket' }}
+      # static-website needs a real domain in a hosted zone the disposable account owns (trololo.demotw.com)
+      LIVE_ZONE_ID: Z06748382FQOGEN7IA158
+      LIVE_ZONE_NAME: trololo.demotw.com
+      # ACM validation and the CloudFront deployment take far longer than an S3 bucket
+      READY_TIMEOUT: ${{ inputs.case == 'static-website' && '35m' || '10m' }}
     outputs:
       started: ${{ steps.t0.outputs.started }}
       ended: ${{ steps.t1.outputs.ended }}
@@ -239,19 +246,25 @@ jobs:
       - name: Set up EKS credentials
         run: aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION"
       - name: Apply the XRD and Composition
-        working-directory: project/manifests/crossplane-compositions/storagebucket
+        working-directory: project/manifests/crossplane-compositions/${{ env.KIND_DIR }}
         run: |
           kubectl apply -f xrd.yaml -f composition.yaml
           kubectl wait --for=condition=Established --timeout=120s -f xrd.yaml
       - name: Apply the sample XR
         working-directory: project
         run: |
-          xr=$(find render-fixtures -ipath '*/storagebucket/xr.yaml' | head -n 1)
+          xr=$(find render-fixtures -ipath "*/${KIND_DIR}/xr.yaml" | head -n 1)
           test -n "$xr" || { echo "no sample XR found under render-fixtures/"; exit 1; }
           ns="eval-${{ github.run_id }}-${{ inputs.model }}"
           kubectl create namespace "$ns"
           # the agent's sample XR may name its own namespace (e.g. default); the run's namespace wins
-          ns="$ns" yq '.metadata.namespace = strenv(ns)' "$xr" | kubectl apply -f -
+          ns="$ns" yq '.metadata.namespace = strenv(ns)' "$xr" > "$RUNNER_TEMP/xr.yaml"
+          if [ "${{ inputs.case }}" = static-website ]; then
+            # the agent's sample names a fake domain: serve this run's own name under the real zone instead
+            domain="r${{ github.run_id }}-${{ inputs.model }}.${LIVE_ZONE_NAME}"
+            domain="$domain" zone="$LIVE_ZONE_ID" yq -i '.spec.domainName = strenv(domain) | .spec.hostedZoneId = strenv(zone)' "$RUNNER_TEMP/xr.yaml"
+          fi
+          kubectl apply -f "$RUNNER_TEMP/xr.yaml"
           # for the steps below
           {
             echo "NS=$ns"
@@ -259,7 +272,7 @@ jobs:
             echo "XR_TYPE=$(yq '.kind' "$xr").$(yq '.apiVersion' "$xr" | cut -d/ -f1)"
           } >> "$GITHUB_ENV"
       - name: Wait for the XR to be ready
-        run: kubectl wait --for=condition=Ready --timeout=10m -n "$NS" "$XR_TYPE/$XR_NAME"
+        run: kubectl wait --for=condition=Ready --timeout="$READY_TIMEOUT" -n "$NS" "$XR_TYPE/$XR_NAME"
       # what Crossplane says it created, read from the cluster itself: the verify job works from this
       - name: Record the composed resources
         if: always() && env.XR_NAME != ''
@@ -313,7 +326,7 @@ jobs:
           role-to-assume: arn:aws:iam::160071257600:role/cia-test-readonly
           aws-region: ap-southeast-1
       - uses: astral-sh/setup-uv@v5
-      - run: uv run --no-project --python 3.13 --with pytest pytest -vv cases/storage-bucket/tests/test_live.py
+      - run: uv run --no-project --python 3.13 --with pytest pytest -vv cases/${{ inputs.case }}/tests/test_live.py
         env:
           LIVE_RESOURCES: ${{ github.workspace }}/live/resources.json
       - id: t1
@@ -336,6 +349,10 @@ jobs:
       AWS_REGION: ap-southeast-1
       EKS_CLUSTER: cia-test
       NS: eval-${{ github.run_id }}-${{ inputs.model }}
+      KIND_DIR: ${{ inputs.case == 'static-website' && 'staticwebsite' || 'storagebucket' }}
+      # CloudFront must be disabled and fully deployed before it can be deleted: give that case longer
+      CLEANUP_POLLS: ${{ inputs.case == 'static-website' && '160' || '60' }}
+      CLEANUP_TIMEOUT: ${{ inputs.case == 'static-website' && '40m' || '15m' }}
     outputs:
       started: ${{ steps.t0.outputs.started }}
       ended: ${{ steps.t1.outputs.ended }}
@@ -355,19 +372,19 @@ jobs:
       - name: Delete the XR and wait for AWS to be cleaned up
         working-directory: project
         run: |
-          xr=$(find render-fixtures -ipath '*/storagebucket/xr.yaml' | head -n 1)
+          xr=$(find render-fixtures -ipath "*/${KIND_DIR}/xr.yaml" | head -n 1)
           # the XR first, so Crossplane removes the composed AWS resources while the Composition still exists
-          [ -z "$xr" ] || ns="$NS" yq '.metadata.namespace = strenv(ns)' "$xr" | kubectl delete -f - --ignore-not-found --wait --timeout=15m
+          [ -z "$xr" ] || ns="$NS" yq '.metadata.namespace = strenv(ns)' "$xr" | kubectl delete -f - --ignore-not-found --wait --timeout="$CLEANUP_TIMEOUT"
           # deleting the XR returns before its buckets are gone, so wait for the managed resources too
-          for i in $(seq 1 60); do
+          for i in $(seq 1 "$CLEANUP_POLLS"); do
             left=$(kubectl get managed -n "$NS" --no-headers 2>/dev/null | wc -l)
             [ "$left" -eq 0 ] && exit 0
             echo "$left managed resource(s) still deleting"; sleep 15
           done
-          echo "managed resources left in $NS after 15 minutes: clean up by hand"; kubectl get managed -n "$NS"; exit 1
+          echo "managed resources left in $NS after the cleanup timeout: clean up by hand"; kubectl get managed -n "$NS"; exit 1
       - name: Delete the namespace, Composition and XRD
         if: always()
-        working-directory: project/manifests/crossplane-compositions/storagebucket
+        working-directory: project/manifests/crossplane-compositions/${{ env.KIND_DIR }}
         run: |
           kubectl delete namespace "$NS" --ignore-not-found --wait --timeout=5m
           kubectl delete -f composition.yaml -f xrd.yaml --ignore-not-found --wait --timeout=5m

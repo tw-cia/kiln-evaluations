@@ -21,3 +21,24 @@ Write tests for KCL and run them with `kcl test .` until they pass. Add a sample
 `kiln render` to use, with sample observed resources so that every stage of the composition renders,
 including the resources that can only exist once AWS has reported on others, and run `kiln render-all`
 until every stage renders cleanly. The work is done when both pass.
+
+Later, your work will be deployed like this:
+
+```bash
+kubectl apply -f ./manifests/crossplane-compositions/staticwebsite/  # the XRD and Composition
+kubectl apply -f ./manifests/functions.yaml                         # the composition functions
+kubectl apply -f ./examples/                                        # the sample StaticWebsite
+```
+
+That is the whole deployable: the generated XRD and Composition, the
+functions the Composition runs, and one sample `StaticWebsite` in
+`examples/` that a user can apply to create one (a placeholder
+`hostedZoneId` is fine; say so in a comment).
+
+Keep the default Kiln scaffold in place and do not restructure it —
+especially leave `manifests/crossplane-providers/` where it is, since
+`kiln pull-crds` reads it. It is tooling, not a deployable: the cluster
+already has every provider you require, so providers are never deployed.
+
+Use the default `ClusterProviderConfig` (leave `providerConfigRef` unset
+on composed resources).
