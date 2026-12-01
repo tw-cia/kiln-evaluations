@@ -232,9 +232,9 @@ jobs:
       EKS_CLUSTER: cia-test
       # the directory kiln generates the XRD and Composition into: the kind, lowercased
       KIND_DIR: ${{ inputs.case == 'static-website' && 'staticwebsite' || 'storagebucket' }}
-      # static-website needs a real domain in a hosted zone the disposable account owns (trololo.demotw.com)
-      LIVE_ZONE_ID: Z06748382FQOGEN7IA158
-      LIVE_ZONE_NAME: trololo.demotw.com
+      # static-website needs a real domain in a hosted zone the disposable account owns (trololo.testafd.click)
+      LIVE_ZONE_ID: Z02252301ET3VHOEOZ242
+      LIVE_ZONE_NAME: trololo.testafd.click
       # ACM validation and the CloudFront deployment take far longer than an S3 bucket
       READY_TIMEOUT: ${{ inputs.case == 'static-website' && '35m' || '10m' }}
     outputs:
