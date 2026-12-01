@@ -30,6 +30,12 @@ jobs:
           path: ${{ runner.temp }}/agent/
           include-hidden-files: true
           retention-days: 1
+      # helper scripts for the agent job, kept apart from the agent's files so the agent never sees them
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tools-${{ matrix.case }}
+          path: scripts/pretty_events.py
+          retention-days: 1
 
   # model x case: every pair is its own independent agent -> test chain (see case.yml)
   evaluate:
