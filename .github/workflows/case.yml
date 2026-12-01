@@ -314,8 +314,11 @@ jobs:
   verify:
     name: verify (${{ inputs.case }}, ${{ inputs.model }})
     needs: apply
+    # the cluster-wide role is only assumable from the `aws` environment (same trust as apply and cleanup)
+    environment: aws
     runs-on: ubuntu-latest
-    # read-only AWS role, and no cluster access: it only reads what the apply job recorded
+    # runs only this repo's tests: no agent code and no LLM key. It reads what the apply job recorded and
+    # uploads one page to the site's bucket for the end-to-end check
     permissions:
       id-token: write
     outputs:
@@ -333,7 +336,7 @@ jobs:
           path: live
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::160071257600:role/cia-test-readonly
+          role-to-assume: arn:aws:iam::160071257600:role/cia-test-github-actions
           aws-region: ap-southeast-1
       - uses: astral-sh/setup-uv@v5
       - run: uv run --no-project --python 3.13 --with pytest pytest -vv cases/${{ inputs.case }}/tests/test_live.py
