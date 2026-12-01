@@ -30,7 +30,7 @@ env:
   KCL_VERSION: v0.13.3
   CROSSPLANE_VERSION: v2.5.0
   KILN_COMMIT: 22bb78aaf4aa6c3960ff0e94a8a4263449413ba3   # keep equal to the kiln commit in uv.lock
-  OPENCODE_VERSION: 1.19.6
+  OPENCODE_VERSION: 2.4.3
 
 jobs:
   agent:
@@ -71,7 +71,7 @@ jobs:
           curl -fsSL -o "$HOME/.local/bin/crossplane" "https://cli.crossplane.io/stable/${CROSSPLANE_VERSION}/bin/linux_amd64/crossplane"
           chmod +x "$HOME/.local/bin/crossplane"
           uv tool install "git+https://github.com/leprechaun/kiln@${KILN_COMMIT}#subdirectory=tooling"
-      - run: npm install -g "opencode-ai@${OPENCODE_VERSION}"
+      - run: npm install -g "@opencode/cli@${OPENCODE_VERSION}"
       - name: Start from a plain kiln init project
         working-directory: work
         run: kiln init . --group "${CASE}.${MODEL_SLUG}.platform.demotw.com"
