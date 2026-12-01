@@ -205,12 +205,28 @@ def test_the_domain_points_at_the_distribution(distribution, domain, zone):
     assert cdn_domain.lower() in targets, f"{domain} points at {targets}, not {cdn_domain}"
 
 
-@pytest.mark.usefixtures("distribution", "certificate_arn")  # the site only works once both are ready
-def test_the_site_is_served_over_https_and_http_redirects(bucket, domain, live, tmp_path):
+def test_the_bucket_policy_lets_only_this_distribution_read(live, bucket, distribution):
+    """The probe role is read-only, so prove the CDN can read the bucket from its policy rather than by uploading."""
     region = live["xr"]["spec"].get("region", "ap-southeast-1")
-    page = b"<html><body>kiln-evaluations static-website live check</body></html>"
+    arn = distribution["ARN"]
+
+    policy = json.loads(_aws("s3api", "get-bucket-policy", "--bucket", bucket, region=region)["Policy"])
+
+    statements = policy["Statement"] if isinstance(policy["Statement"], list) else [policy["Statement"]]
+    readers = [st for st in statements if st.get("Effect") == "Allow" and "s3:GetObject" in json.dumps(st.get("Action"))]
+    assert readers, "no statement lets anything read objects: the CDN would get 403 for every page"
+    for st in readers:
+        assert st["Principal"] == {"Service": "cloudfront.amazonaws.com"}, f"unexpected reader: {st['Principal']}"
+        assert arn in json.dumps(st.get("Condition")), "reads are not limited to this distribution"
+
+
+@pytest.mark.usefixtures("distribution", "certificate_arn")  # the site only answers once both are ready
+def test_the_site_is_served_over_https_and_http_redirects(bucket, domain, live, tmp_path):
+    """Needs s3:PutObject for the probe role on the site bucket: it uploads a page and fetches it through the CDN."""
+    region = live["xr"]["spec"].get("region", "ap-southeast-1")
+    marker = b"kiln-evaluations static-website live check"
     index = tmp_path / "index.html"
-    index.write_bytes(page)
+    index.write_bytes(b"<html><body>" + marker + b"</body></html>")
     upload = subprocess.run(
         ["aws", "s3api", "put-object", "--bucket", bucket, "--key", "index.html", "--body", str(index),
          "--content-type", "text/html", "--region", region],
@@ -220,13 +236,14 @@ def test_the_site_is_served_over_https_and_http_redirects(bucket, domain, live, 
 
     def served():
         try:
-            status, _, body = _http(f"https://{domain}/")
+            status, headers, body = _http(f"https://{domain}/")  # urllib verifies the certificate for the hostname
         except OSError:  # DNS or TLS not ready yet
             return None
-        return body if status == 200 else None
+        return (headers, body) if status == 200 else None
 
-    body = _wait_for(f"https://{domain}/ to serve index.html", served)
-    assert b"kiln-evaluations static-website live check" in body
+    headers, body = _wait_for(f"https://{domain}/ to serve index.html", served)
+    assert marker in body
+    assert any(k.lower() in ("x-amz-cf-id", "x-cache") for k in headers), "the page did not come through CloudFront"
 
     status, headers, _ = _http(f"http://{domain}/", follow=False)
     assert status in (301, 302, 307, 308)
