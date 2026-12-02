@@ -164,6 +164,7 @@ def test_the_distribution_is_not_composed_cold(stages):
 
 def test_the_first_observed_stage_composes_something_the_cold_render_did_not(stages):
     # Only the first: a later stage may legitimately repeat the one before it (a steady state).
+    assert len(stages) >= 2, "no observed-*.yaml fixtures: only the cold render exists, so later stages can never render"
     cold, first = list(stages)[:2]
     assert _kinds(stages[first]) != _kinds(stages[cold]), (
         f"stage {first!r} composes the same {_kinds(stages[first])} as the cold render: "
@@ -325,3 +326,132 @@ def test_two_xrs_with_the_same_name_get_different_bucket_names(project, xr, tmp_
     (uid_a, name_a), (uid_b, name_b) = names
     assert name_a is None or name_a != name_b, f"uid {uid_a} and uid {uid_b} both get bucket name {name_a!r}"
     assert name_a != "same-name", "the bucket is named after the bare XR name"
+
+
+# --- the XRD -------------------------------------------------------------------------------------------------
+
+
+def _xrd(project):
+    found = []
+    for path in sorted((project / "manifests" / "crossplane-compositions").glob("*/xrd.yaml")):
+        xrd = yaml.safe_load(path.read_text())
+        found.append((path.relative_to(project), xrd["spec"]["names"]["kind"], xrd))
+    for _, kind, xrd in found:
+        if kind == KIND:
+            return xrd
+    raise AssertionError(f"no generated XRD for kind {KIND}; the XRDs are {[(str(p), k) for p, k, _ in found]!r}")
+
+
+def _xrd_spec_schemas(project):
+    xrd = _xrd(project)
+    return [(v["name"], v["schema"]["openAPIV3Schema"]["properties"]["spec"]) for v in xrd["spec"]["versions"]]
+
+
+@pytest.mark.parametrize("name", ["domainName", "hostedZoneId"])
+def test_the_xrd_requires_a_string(project, name):
+    for version, spec in _xrd_spec_schemas(project):
+        assert name in spec.get("properties", {}), f"XRD {version} spec has no {name!r}; it has {sorted(spec.get('properties', {}))}"
+        actual = spec["properties"][name].get("type")
+        assert actual == "string", f"XRD {version} spec.{name} has type {actual!r}, expected 'string'"
+        assert name in spec.get("required", []), f"XRD {version} spec.required is {spec.get('required', [])!r}, expected it to include {name!r}"
+
+
+def test_the_xrd_region_is_a_string_defaulting_to_ap_southeast_1(project):
+    for version, spec in _xrd_spec_schemas(project):
+        assert "region" in spec.get("properties", {}), f"XRD {version} spec has no 'region'; it has {sorted(spec.get('properties', {}))}"
+        region = spec["properties"]["region"]
+        assert region.get("type") == "string", f"XRD {version} spec.region has type {region.get('type')!r}, expected 'string'"
+        assert region.get("default") == "ap-southeast-1", f"XRD {version} spec.region default is {region.get('default')!r}, expected 'ap-southeast-1'"
+
+
+# --- generated files are current -----------------------------------------------------------------------------
+
+
+def _contents(directory):
+    return {str(p.relative_to(directory)): p.read_bytes() for p in sorted(directory.rglob("*")) if p.is_file()}
+
+
+def test_regenerating_changes_no_generated_file(project):
+    generated = project / "manifests" / "crossplane-compositions"
+    before = _contents(generated) if generated.exists() else {}
+
+    result = subprocess.run(["kiln", "--root", str(project), "generate-all"], capture_output=True, text=True)
+
+    assert result.returncode == 0, f"kiln generate-all exited {result.returncode}:\n{(result.stdout + result.stderr)[-1500:]}"
+    after = _contents(generated)
+    changed = sorted(name for name in before.keys() & after.keys() if before[name] != after[name])
+    assert not changed and before.keys() == after.keys(), (
+        f"generated files are out of date: changed {changed}, "
+        f"missing and recreated {sorted(after.keys() - before.keys())}, no longer generated {sorted(before.keys() - after.keys())}"
+    )
+
+
+# --- the agent's own definition of done: `kcl test .` and `kiln render-all` ----------------------------------
+
+
+def _kcl_dir(project):
+    mods = sorted(project.rglob("kcl.mod"))
+    assert mods, "no kcl.mod anywhere in the project"
+    return mods[0].parent
+
+
+def test_there_are_kcl_tests(project):
+    directory = _kcl_dir(project)
+    found = sorted(p.name for p in directory.rglob("*_test.k"))
+    assert found, f"no *_test.k files under {directory.relative_to(project)}: the agent wrote no KCL tests"
+
+
+def test_kcl_test_passes(project):
+    directory = _kcl_dir(project)
+    result = subprocess.run(["kcl", "test", "."], cwd=directory, capture_output=True, text=True)
+    output = result.stdout + result.stderr
+    failures = [line.strip() for line in output.splitlines() if "FAIL" in line]
+
+    assert result.returncode == 0, f"kcl test exited {result.returncode}; failing: {failures or 'none named'}\n{output[-1500:]}"
+    assert not failures, f"kcl test reported failures: {failures}"
+    assert "PASS" in output, f"kcl test ran no tests:\n{output[-800:]}"
+
+
+def test_there_are_at_least_three_kcl_test_cases(project):
+    source = "\n".join(p.read_text() for p in _kcl_dir(project).rglob("*_test.k"))
+    count = source.count("test_")
+    assert count >= 3, f"only {count} 'test_' case(s) in the KCL tests, expected at least 3"
+
+
+@pytest.mark.parametrize("kind", ["Bucket", "Certificate", "Distribution"])
+def test_the_kcl_tests_mention(project, kind):
+    source = "\n".join(p.read_text() for p in _kcl_dir(project).rglob("*_test.k"))
+    assert kind in source, f"no KCL test mentions {kind}"
+
+
+def test_render_all_renders_every_stage_cleanly(project):
+    result = subprocess.run(["kiln", "--root", str(project), "render-all"], capture_output=True, text=True)
+    output = result.stdout + result.stderr
+    stage_lines = [line for line in output.splitlines() if line.startswith(("✓", "✗", "x ", "FAIL"))]
+
+    assert result.returncode == 0, f"kiln render-all exited {result.returncode}; stages: {stage_lines}\n{output[-1500:]}"
+
+
+def test_there_are_observed_fixtures(project):
+    directory = _fixtures_dir(project)
+    observed = sorted(p.name for p in directory.glob("observed-*.yaml"))
+    assert observed, f"no observed-*.yaml in {directory.relative_to(project)} (it has {sorted(p.name for p in directory.iterdir())}): later stages can never render"
+
+
+# --- bucket names, strictly ----------------------------------------------------------------------------------
+
+
+def test_bucket_names_differ_even_when_uids_share_a_long_prefix(project, xr, tmp_path):
+    """The strict version: uids that differ only in their last character. A name built from a short prefix of the uid collides."""
+    xr = json.loads(json.dumps(xr))
+    xr["metadata"]["name"] = "same-name"
+    uids = {"ns-a": "00000000-0000-0000-0000-00000000000a", "ns-b": "00000000-0000-0000-0000-00000000000b"}
+    names = {}
+    for namespace, uid in uids.items():
+        metadata = {**xr["metadata"], "namespace": namespace, "uid": uid}
+        bucket = one(Final("cold", _render(project, {**xr, "metadata": metadata}, tmp_path / f"{namespace}.yaml")), "Bucket")
+        names[namespace] = (bucket["metadata"].get("annotations") or {}).get("crossplane.io/external-name")
+
+    assert names["ns-a"] is None or names["ns-a"] != names["ns-b"], (
+        f"uids {uids['ns-a']} and {uids['ns-b']} both get bucket name {names['ns-a']!r}: the name uses only part of the uid"
+    )
