@@ -226,7 +226,7 @@ jobs:
     environment: aws
     runs-on: ubuntu-latest
     # no concurrency group: a group keeps only one waiting job and cancels the rest, which would drop applies as soon
-    # as three models are live. Each model has its own API group, XRD, Composition and namespace, so they cannot clash.
+    # as three models are live. Each model has its own API group, XRD, Composition (renamed per model when applied) and namespace, so they cannot clash.
     permissions:
       id-token: write
     env:
@@ -258,20 +258,26 @@ jobs:
       - name: Apply the XRD and Composition
         working-directory: project/manifests/crossplane-compositions/${{ env.KIND_DIR }}
         run: |
-          kubectl apply -f xrd.yaml -f composition.yaml
+          # every model's Composition has the same name, and they share one cluster: a second apply hits "compositeTypeRef
+          # is immutable" and the first model's cleanup deletes the others' Composition mid-run. Nothing refers to it by
+          # name (the XR finds it through its type), so give each model its own copy.
+          comp="$RUNNER_TEMP/composition-${{ inputs.model }}.yaml"
+          name="$(yq '.metadata.name' composition.yaml)-${{ inputs.model }}" yq '.metadata.name = strenv(name)' composition.yaml > "$comp"
+          kubectl apply -f xrd.yaml -f "$comp"
           kubectl wait --for=condition=Established --timeout=120s -f xrd.yaml
       - name: Apply the sample XR
         working-directory: project
         run: |
           xr=$(find render-fixtures -ipath "*/${KIND_DIR}/xr.yaml" | head -n 1)
           test -n "$xr" || { echo "no sample XR found under render-fixtures/"; exit 1; }
-          ns="eval-${{ github.run_id }}-${{ inputs.model }}"
+          ns="eval-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.model }}"
           kubectl create namespace "$ns"
           # the agent's sample XR may name its own namespace (e.g. default); the run's namespace wins
           ns="$ns" yq '.metadata.namespace = strenv(ns)' "$xr" > "$RUNNER_TEMP/xr.yaml"
           if [ "${{ inputs.case }}" = static-website ]; then
             # the agent's sample names a fake domain: serve this run's own name under the real zone instead
-            domain="r${{ github.run_id }}-${{ inputs.model }}.${LIVE_ZONE_NAME}"
+            # the attempt is in the name so a re-run never asks for what a failed cleanup left behind
+            domain="r${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.model }}.${LIVE_ZONE_NAME}"
             domain="$domain" zone="$LIVE_ZONE_ID" yq -i '.spec.domainName = strenv(domain) | .spec.hostedZoneId = strenv(zone)' "$RUNNER_TEMP/xr.yaml"
           fi
           kubectl apply -f "$RUNNER_TEMP/xr.yaml"
@@ -361,7 +367,7 @@ jobs:
     env:
       AWS_REGION: ap-southeast-1
       EKS_CLUSTER: cia-test
-      NS: eval-${{ github.run_id }}-${{ inputs.model }}
+      NS: eval-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.model }}
       KIND_DIR: ${{ inputs.case == 'static-website' && 'staticwebsite' || 'storagebucket' }}
       # CloudFront must be disabled and fully deployed before it can be deleted: give that case longer
       CLEANUP_POLLS: ${{ inputs.case == 'static-website' && '160' || '60' }}
@@ -400,7 +406,9 @@ jobs:
         working-directory: project/manifests/crossplane-compositions/${{ env.KIND_DIR }}
         run: |
           kubectl delete namespace "$NS" --ignore-not-found --wait --timeout=5m
-          kubectl delete -f composition.yaml -f xrd.yaml --ignore-not-found --wait --timeout=5m
+          comp="$RUNNER_TEMP/composition-${{ inputs.model }}.yaml"
+          name="$(yq '.metadata.name' composition.yaml)-${{ inputs.model }}" yq '.metadata.name = strenv(name)' composition.yaml > "$comp"
+          kubectl delete -f "$comp" -f xrd.yaml --ignore-not-found --wait --timeout=5m
       - id: t1
         if: always()
         run: echo "ended=$(date +%s)" >> "$GITHUB_OUTPUT"
