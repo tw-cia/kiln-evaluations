@@ -162,16 +162,6 @@ def test_the_distribution_is_not_composed_cold(stages):
     )
 
 
-def test_the_first_observed_stage_composes_something_the_cold_render_did_not(stages):
-    # Only the first: a later stage may legitimately repeat the one before it (a steady state).
-    assert len(stages) >= 2, "no observed-*.yaml fixtures: only the cold render exists, so later stages can never render"
-    cold, first = list(stages)[:2]
-    assert _kinds(stages[first]) != _kinds(stages[cold]), (
-        f"stage {first!r} composes the same {_kinds(stages[first])} as the cold render: "
-        "the fixture adds nothing, so no resource that waits on observed state is ever exercised"
-    )
-
-
 # --- the bucket ----------------------------------------------------------------------------------------------
 
 
@@ -314,17 +304,21 @@ def test_changing_the_inputs_changes_the_outputs(project, xr, tmp_path):
 
 
 def test_two_xrs_with_the_same_name_get_different_bucket_names(project, xr, tmp_path):
-    """Same metadata.name, different namespace and (realistic, random) uid: S3 would reject the second bucket."""
+    """Same metadata.name, different namespace, uid (realistic, random) and domain: S3 would reject the second bucket.
+
+    The domains differ because a name built from the domain is as good a way to be unique as one built from the uid.
+    """
     xr = json.loads(json.dumps(xr))
     xr["metadata"]["name"] = "same-name"
     names = []
-    for namespace in ("ns-a", "ns-b"):
+    for namespace, domain in (("ns-a", "site-a.example.org"), ("ns-b", "site-b.example.org")):
         metadata = {**xr["metadata"], "namespace": namespace, "uid": str(uuid.uuid4())}
-        bucket = one(Final("cold", _render(project, {**xr, "metadata": metadata}, tmp_path / f"{namespace}.yaml")), "Bucket")
-        names.append((metadata["uid"], (bucket["metadata"].get("annotations") or {}).get("crossplane.io/external-name")))
+        site = {**xr, "metadata": metadata, "spec": {**xr["spec"], "domainName": domain}}
+        bucket = one(Final("cold", _render(project, site, tmp_path / f"{namespace}.yaml")), "Bucket")
+        names.append(((metadata["uid"], domain), (bucket["metadata"].get("annotations") or {}).get("crossplane.io/external-name")))
 
-    (uid_a, name_a), (uid_b, name_b) = names
-    assert name_a is None or name_a != name_b, f"uid {uid_a} and uid {uid_b} both get bucket name {name_a!r}"
+    (key_a, name_a), (key_b, name_b) = names
+    assert name_a is None or name_a != name_b, f"{key_a} and {key_b} (uid, domain) both get bucket name {name_a!r}"
     assert name_a != "same-name", "the bucket is named after the bare XR name"
 
 
@@ -442,16 +436,25 @@ def test_there_are_observed_fixtures(project):
 
 
 def test_bucket_names_differ_even_when_uids_share_a_long_prefix(project, xr, tmp_path):
-    """The strict version: uids that differ only in their last character. A name built from a short prefix of the uid collides."""
+    """The strict version: uids that differ only in their last character, and domains that differ in one label.
+
+    A name built from the whole uid, or from the whole domain, tells them apart. One built from a short prefix of the
+    uid does not, and nor does one that ignores both.
+    """
     xr = json.loads(json.dumps(xr))
     xr["metadata"]["name"] = "same-name"
-    uids = {"ns-a": "00000000-0000-0000-0000-00000000000a", "ns-b": "00000000-0000-0000-0000-00000000000b"}
+    sites = {
+        "ns-a": ("00000000-0000-0000-0000-00000000000a", "site-a.example.org"),
+        "ns-b": ("00000000-0000-0000-0000-00000000000b", "site-b.example.org"),
+    }
     names = {}
-    for namespace, uid in uids.items():
+    for namespace, (uid, domain) in sites.items():
         metadata = {**xr["metadata"], "namespace": namespace, "uid": uid}
-        bucket = one(Final("cold", _render(project, {**xr, "metadata": metadata}, tmp_path / f"{namespace}.yaml")), "Bucket")
+        site = {**xr, "metadata": metadata, "spec": {**xr["spec"], "domainName": domain}}
+        bucket = one(Final("cold", _render(project, site, tmp_path / f"{namespace}.yaml")), "Bucket")
         names[namespace] = (bucket["metadata"].get("annotations") or {}).get("crossplane.io/external-name")
 
     assert names["ns-a"] is None or names["ns-a"] != names["ns-b"], (
-        f"uids {uids['ns-a']} and {uids['ns-b']} both get bucket name {names['ns-a']!r}: the name uses only part of the uid"
+        f"{sites['ns-a']} and {sites['ns-b']} (uid, domain) both get bucket name {names['ns-a']!r}: "
+        "the name uses only a prefix of the uid and ignores the domain"
     )

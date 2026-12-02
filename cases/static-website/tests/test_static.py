@@ -132,25 +132,6 @@ def test_the_distribution_serves_the_domain_over_https(rendered):
     assert behaviour["viewerProtocolPolicy"] == "redirect-to-https"
 
 
-def test_bucket_names_do_not_collide_across_namespaces(sample, tmp_path):
-    """S3 names are global: the same XR name in two namespaces must not ask for the same bucket."""
-    project = _copy_of_project(sample, tmp_path)
-    xr = _sample_xr(project)
-    xr["metadata"]["name"] = "same-name"
-
-    def bucket_name(namespace, uid, path):
-        metadata = {**xr["metadata"], "namespace": namespace, "uid": uid}
-        [bucket] = _of_kind(_render(project, {**xr, "metadata": metadata}, path), "Bucket")
-        return (bucket["metadata"].get("annotations") or {}).get("crossplane.io/external-name")
-
-    in_a = bucket_name("ns-a", "00000000-0000-0000-0000-00000000000a", tmp_path / "a.yaml")
-    in_b = bucket_name("ns-b", "00000000-0000-0000-0000-00000000000b", tmp_path / "b.yaml")
-
-    # no external name at all means Crossplane names the bucket itself, which is unique
-    assert in_a is None or in_a != in_b, f"both namespaces get the S3 bucket name {in_a!r}"
-    assert in_a != "same-name", "the bucket is named after the bare XR name"
-
-
 # --- the agent's own definition of done: `kcl test .` and `kiln render-all` ---
 
 
