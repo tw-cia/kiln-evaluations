@@ -29,7 +29,7 @@ env:
   # Pinned so runs stay comparable. Bump deliberately.
   KCL_VERSION: v0.13.3
   CROSSPLANE_VERSION: v2.5.0
-  KILN_COMMIT: 22bb78aaf4aa6c3960ff0e94a8a4263449413ba3   # keep equal to the kiln commit in uv.lock
+  KILN_COMMIT: d3b339401f311b9db2a1f5e6971da01353e1d0f6   # keep equal to the kiln commit in uv.lock
   OPENCODE_VERSION: 2.4.3
 
 jobs:
