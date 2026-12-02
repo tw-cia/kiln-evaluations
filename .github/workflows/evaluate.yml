@@ -51,7 +51,7 @@ jobs:
           - { name: qwen3-8-27b, ref: agentworks/agentworks/qwen3-8-27b, live: true }
           - { name: nemotron-3-5-lightning-30b-a3b, ref: agentworks/agentworks/nemotron-3-5-lightning-30b-a3b, live: true }
           - { name: claude-haiku-5-5, ref: agentworks/claude-haiku-5-5, live: true }
-          # - { name: deepseek-v4-flash, ref: agentworks/deepseek-ai/Deepseek-V4-Flash }
+          - { name: deepseek-v4-flash, ref: agentworks/deepseek-ai/Deepseek-V4-Flash, live: true }
           # - { name: glm-5-3, ref: agentworks/zai-org/GLM-5.3 }
     uses: ./.github/workflows/case.yml
     with:
