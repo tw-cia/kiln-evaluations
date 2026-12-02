@@ -91,8 +91,10 @@ jobs:
       - name: Run opencode
         working-directory: work
         env:
-          # the runner is disposable and holds no credentials beyond the LLM key, so nothing needs approving
-          OPENCODE_PERMISSION: '{"*": "allow"}'
+          # the runner is disposable and holds no credentials beyond the LLM key, so nothing needs approving. websearch is
+          # named because "*" does not cover it: it would ask, nobody can answer, and opencode cancels it and errors out.
+          # Research is recorded and penalised, never blocked.
+          OPENCODE_PERMISSION: '{"*": "allow", "websearch": "allow"}'
           TW_OPENAI_API_URL: ${{ secrets.TW_OPENAI_API_URL }}
           TW_OPENAI_API_KEY: ${{ secrets.TW_OPENAI_API_KEY }}
           # traces go to your OTLP collector; with no endpoint secret set, nothing is exported
@@ -106,9 +108,31 @@ jobs:
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/session"
           # the raw JSON events go to disk untouched; the log shows a readable version of them
+          status=0
           opencode run --model "$MODEL_REF" --format json "$(cat prompt.md)" \
             | tee "$RUNNER_TEMP/session/events.jsonl" \
-            | python3 "$RUNNER_TEMP/tools/pretty_events.py"
+            | python3 "$RUNNER_TEMP/tools/pretty_events.py" || status=$?
+          [ "$status" -eq 0 ] && exit 0
+          # opencode can exit non-zero after the model has finished (e.g. a late request for input it cannot answer).
+          # If the last step ended the model's turn ("stop"), the work is done and must still be checked.
+          if python3 - "$RUNNER_TEMP/session/events.jsonl" <<'PY'
+          import json, sys
+          last = None
+          for line in open(sys.argv[1]):
+              try:
+                  e = json.loads(line)
+              except ValueError:
+                  continue
+              if e.get("type") == "step_finish":
+                  last = (e.get("part") or {}).get("reason")
+          sys.exit(0 if last == "stop" else 1)
+          PY
+          then
+            echo "::warning::opencode exited $status after the model had finished; carrying on to the checks"
+          else
+            echo "::error::opencode exited $status before the model finished"
+            exit "$status"
+          fi
       # kept outside the workspace so the checks never see them
       - name: Export the session
         if: always()
