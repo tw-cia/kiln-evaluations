@@ -153,7 +153,9 @@ def test_the_bucket_blocks_all_public_access(live, bucket):
 def test_the_bucket_cannot_be_read_directly(live, bucket):
     region = live["xr"]["spec"].get("region", "ap-southeast-1")
 
-    status, _, _ = _http(f"https://{bucket}.s3.{region}.amazonaws.com/index.html")
+    # path-style, not https://<bucket>.s3.<region>...: S3's certificate is *.s3.<region>.amazonaws.com, which does not
+    # cover a bucket name with dots in it (the domain-named buckets), so that request dies on the hostname check
+    status, _, _ = _http(f"https://s3.{region}.amazonaws.com/{bucket}/index.html")
 
     assert status in (403, 404), f"the bucket answered {status} to an anonymous request"
 
